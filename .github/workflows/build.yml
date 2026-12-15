@@ -75,6 +75,6 @@ jobs:
           {
             echo "## Build gagal ($ZIPNAME)"
             echo '```'
-            grep -E "^e: |error:|What went wrong|FAILURE|> " /tmp/build-log.txt | head -n 40 || true
+            grep -E "e: |error:|What went wrong|FAILURE|> " /tmp/build-log.txt | head -n 40 || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
