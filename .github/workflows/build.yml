@@ -1,4 +1,5 @@
-name: Build COMBOS PRO APK
+
+name: COMBOS PRO - Build & Error Report
 
 on:
   push:
@@ -7,74 +8,105 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - name: Ambil Repository
+        uses: actions/checkout@v4
 
-      # Dua cara didukung: (1) isi proyek ada langsung di repo, atau (2) repo hanya berisi .zip proyek.
-      - name: Tentukan folder proyek
-        run: |
-          if [ -f settings.gradle.kts ]; then
-            ROOT="$PWD"; ZIPNAME="(repo langsung)"
-          else
-            ZIP=$(git log -1 --diff-filter=AM --name-only --pretty=format: -- '*.zip' | grep -E '\.zip$' | head -n 1 || true)
-            if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then ZIP=$(ls ./*.zip 2>/dev/null | head -n 1 || true); fi
-            if [ -z "$ZIP" ]; then
-              echo "## Tidak ada settings.gradle.kts maupun file .zip di repo" >> "$GITHUB_STEP_SUMMARY"
-              exit 1
-            fi
-            rm -rf /tmp/kerja && mkdir -p /tmp/kerja
-            unzip -q -o "$ZIP" -d /tmp/kerja
-            ROOT=$(dirname "$(find /tmp/kerja -maxdepth 3 -name settings.gradle.kts | head -n 1)")
-            ZIPNAME="$ZIP"
-          fi
-          echo "Folder proyek: $ROOT"
-          echo "ROOT=$ROOT" >> "$GITHUB_ENV"
-          echo "ZIPNAME=$ZIPNAME" >> "$GITHUB_ENV"
-
-      - uses: actions/setup-java@v4
+      - name: Siapkan Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Siapkan Gradle
+        uses: gradle/actions/setup-gradle@v4
 
-      - name: Pasang platform Android 34
+      - name: Cari dan Ekstrak Proyek
+        id: project
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-34" "build-tools;34.0.0" || true
+          mkdir -p /tmp/combos
 
-      - name: Build APK
-        working-directory: ${{ env.ROOT }}
-        run: |
-          chmod +x ./gradlew
-          set -o pipefail
-          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/build-log.txt
+          if [ -f settings.gradle.kts ]; then
+            echo "root=$PWD" >> $GITHUB_OUTPUT
+          else
+            ZIP=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: COMBOS-PRO-apk
-          path: ${{ env.ROOT }}/app/build/outputs/apk/debug/*.apk
+            if [ -z "$ZIP" ]; then
+              echo "ERROR: File ZIP tidak ditemukan!"
+              exit 1
+            fi
 
-      - name: Build APK release (diperkecil)
+            unzip -oq "$ZIP" -d /tmp/combos
+
+            ROOT=$(find /tmp/combos -name settings.gradle.kts -printf '%h\n' | head -n 1)
+
+            if [ -z "$ROOT" ]; then
+              echo "ERROR: settings.gradle.kts tidak ditemukan!"
+              exit 1
+            fi
+
+            echo "root=$ROOT" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Build APK Debug
+        id: build
         continue-on-error: true
-        working-directory: ${{ env.ROOT }}
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
+        run: |
+          cd "${{ steps.project.outputs.root }}"
+          chmod +x gradlew
 
-      - name: Unggah APK release
+          set -o pipefail
+
+          ./gradlew assembleDebug \
+            --no-daemon \
+            --stacktrace \
+            --info \
+            2>&1 | tee "$GITHUB_WORKSPACE/build-log.txt"
+
+      - name: Upload APK
+        if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: COMBOS-PRO-apk-release
-          path: ${{ env.ROOT }}/app/build/outputs/apk/release/*.apk
+          name: COMBOS-PRO-APK
+          path: ${{ steps.project.outputs.root }}/app/build/outputs/apk/debug/*.apk
+
+      - name: Simpan Laporan Lengkap
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: COMBOS-PRO-BUILD-LOG
+          path: build-log.txt
           if-no-files-found: ignore
 
-      - name: Tampilkan error
-        if: failure()
+      - name: Tampilkan Laporan
+        if: always()
         run: |
           {
-            echo "## Build gagal ($ZIPNAME)"
+            echo "## COMBOS PRO BUILD REPORT"
+            echo ""
+
+            if [ "${{ steps.build.outcome }}" = "success" ]; then
+              echo "BUILD BERHASIL"
+            else
+              echo "BUILD GAGAL"
+            fi
+
+            echo ""
+            echo "### Pesan error terakhir"
+            echo '```text'
+
+            if [ -f build-log.txt ]; then
+              tail -n 100 build-log.txt
+            else
+              echo "Log belum tersedia. Periksa langkah sebelumnya."
+            fi
+
             echo '```'
-            grep -E "e: |error:|What went wrong|FAILURE|> " /tmp/build-log.txt | head -n 40 || true
-            echo '```'
+            echo ""
+            echo "Log lengkap tersedia di Artifacts."
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Tandai Build Gagal
+        if: steps.build.outcome != 'success'
+        run: exit 1
